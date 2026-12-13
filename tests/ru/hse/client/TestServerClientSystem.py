@@ -1,69 +1,51 @@
 import os
 import time
-import socket
-import pytest
-from subprocess import Popen, PIPE
 from pathlib import Path
 from random import randint
+from subprocess import PIPE, STDOUT, Popen, TimeoutExpired
+from tempfile import TemporaryDirectory
+
+import pytest
 
 from ru.hse.client.Client import Client
 
 
-def _wait_port(host: str, port: int, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.3):
-                return
-        except OSError:
-            time.sleep(0.1)
-    raise RuntimeError(f"Server did not start on {host}:{port} within {timeout_s}s")
+def _wait_ready(process, log, timeout_s=15):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline and process.poll() is None:
+        if "Server is running on http://localhost:7000" in log.read_text(errors="replace"):
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"Java server failed to start. Log:\n{log.read_text(errors='replace')}")
 
 
 class TestServerClientSystem:
     @pytest.fixture(scope="module", autouse=True)
     def server_for_tests(self):
-        server_url = os.getenv("SERVER_URL")
-        if server_url:
+        if os.getenv("SERVER_URL"):
             yield "external-server"
             return
 
-        project_root = Path(__file__).resolve().parents[4]
-        server_dir = project_root / "server"
-        jar_path = server_dir / "HomeTask04Java.jar"
-
-        process = Popen(
-            ["java", "-jar", jar_path.name],
-            cwd=str(server_dir),
-            stdin=PIPE,
-            stdout=PIPE,
-            stderr=PIPE,
-            text=True,
-        )
-
-
-        _wait_port("127.0.0.1", 7000, timeout_s=12)
-
-        yield "local-server"
-
-        try:
-            if process.stdin:
-                process.stdin.write("stop\n")
-                process.stdin.flush()
-        except Exception:
-            pass
-
-        try:
-            process.wait(timeout=5)
-        except Exception:
-            try:
-                process.terminate()
-                process.wait(timeout=3)
-            except Exception:
+        server_dir = Path(__file__).resolve().parents[4] / "server"
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "server.log"
+            with log.open("wb") as output, Popen(
+                ["java", "-jar", "HomeTask04Java.jar"],
+                cwd=server_dir,
+                stdin=PIPE,
+                stdout=output,
+                stderr=STDOUT,
+                text=True,
+            ) as process:
                 try:
-                    process.kill()
-                except Exception:
-                    pass
+                    _wait_ready(process, log)
+                    yield "local-server"
+                finally:
+                    try:
+                        process.communicate("stop\n", timeout=5)
+                    except TimeoutExpired:
+                        process.kill()
+                        process.wait()
 
     def setup_method(self):
         self.client = Client(os.getenv("SERVER_URL", "http://localhost:7000"), None)
@@ -78,22 +60,25 @@ class TestServerClientSystem:
 
         #assert
         assert account is not None
-        assert account.active_session
+        assert type(account.active_session) is int
+        assert account.active_session >= 0
 
-        self.client.logout(account)
+        assert self.client.logout(account)
 
     def test_client_login_success(self):
         #arrange
         rand_value = randint(0, 2000)
         login = f"loginCorrectForRelogin_{rand_value}"
         account = self.client.register(login, "somePassword")
-        self.client.logout(account)
+        assert account is not None
+        assert self.client.logout(account)
 
         #act
         account = self.client.login(login, "somePassword")
 
         #assert
         assert account is not None
-        assert account.active_session
+        assert type(account.active_session) is int
+        assert account.active_session >= 0
 
-        self.client.logout(account)
+        assert self.client.logout(account)

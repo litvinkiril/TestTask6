@@ -29,3 +29,19 @@ def test_ping_retry():
     with patch("socket.create_connection", side_effect=OSError) as connect:
         assert not ApiClient("http://localhost:7000").ping("localhost", 2)
         assert connect.call_count == 2
+
+
+def test_zero_session_is_forwarded_to_logout():
+    from unittest.mock import Mock
+
+    from ru.hse.client.Client import Client
+
+    auth = Mock()
+    auth.register.return_value = R(R.SUCCEED, 0)
+    auth.logout.return_value = R(R.SUCCEED)
+    client = Client(auth, Mock())
+    account = client.register("first", "test")
+    assert account is not None
+    assert account.active_session == 0
+    assert client.logout(account)
+    auth.logout.assert_called_once_with("first", 0)

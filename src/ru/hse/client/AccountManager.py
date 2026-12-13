@@ -65,7 +65,9 @@ class AccountManager:
     def _session(self, login: str, response: R, errors: tuple[int, ...]) -> R:
         if response.code in errors:
             return response
-        if response.code != R.SUCCEED or not isinstance(response.body, int):
+        if response.code != R.SUCCEED:
+            return R(R.INCORRECT_RESPONSE, response)
+        if not isinstance(response.body, int) or isinstance(response.body, bool):
             return R(R.INCORRECT_RESPONSE, response)
         account = Account(login)
         account.active_session = response.body
@@ -74,8 +76,6 @@ class AccountManager:
 
     def call_register(self, login: str, password: str) -> R:
         response = self.server_auth_data.register(login, password)
-        if response.code == R.SUCCEED and not response.body:
-            return R(R.INCORRECT_RESPONSE, response)
         errors = (R.CONNECTION_ERROR, R.UNDEFINED_ERROR, R.ALREADY_INITIATED)
         return self._session(login, response, errors)
 
@@ -91,7 +91,7 @@ class AccountManager:
 
     def call_logout(self, account: Account) -> R:
         session = account.get_active_session()
-        if not session:
+        if session is None:
             return R(R.NOT_LOGGED)
         response = self.server_auth_data.logout(account.get_login(), session)
         if response.code in (
